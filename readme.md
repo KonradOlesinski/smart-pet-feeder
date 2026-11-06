@@ -1,8 +1,7 @@
 # Inteligentny Podajnik Karmy (IoT Smart Pet Feeder)
 
 Przedmiot: Programowanie Mikrokontrolerów 2  
-Kierunek: Informatyka – studia niestacjonarne, semestr V  
-Uczelnia: Politechnika Świętokrzyska w Kielcach  
+Kierunek: Informatyka – studia niestacjonarne, semestr V    
 Etap realizacji: Kamień Milowy 2 (K2 – Wersja robocza)
 
 Autonomiczny system mikroprocesorowy dozowania karmy dla zwierząt domowych oparty na mikrokontrolerze ESP32 DevKitC-V1, pomiarze masy w czasie rzeczywistym z użyciem belki tensometrycznej, obudowie wykonanej w technologii druku 3D (Blender / PLA) oraz panelu zarządzania Web.
