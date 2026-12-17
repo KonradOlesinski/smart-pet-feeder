@@ -3,39 +3,50 @@
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include <Stepper.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
 #include "HX711.h"
 
+// --- KONFIGURACJA OLED 0.91" (128x32) ---
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 32
+#define OLED_RESET -1
+#define SCREEN_ADDRESS 0x3C // Jeśli ekran nie ruszy, zmień na 0x3D
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+
 // --- KONFIGURACJA WI-FI ---
-const char* ssid = "NAZWA_TWOJEGO_WIFI";
-const char* password = "HASLO_DO_WIFI";
+const char* ssid = "DIR-878-EFF5";
+const char* password = "04809586";
 
 // --- ADRES SERWERA ---
 const char* SERVER_URL = "https://fix-it.info.pl/api.php";
 
 // --- HARDWARE: PINY ---
-const int PIN_BUZZER = 23; // Pin dla buzzera
-const int PIN_DT = 16;     // HX711 DT
-const int PIN_SCK = 4;     // HX711 SCK
+const int PIN_BUZZER = 23;
+const int PIN_DT = 16;
+const int PIN_SCK = 4;
 
 // --- HARDWARE: SILNIK & WAGA ---
 const int KROKI_NA_OBROT = 2048; 
 Stepper mojSilnik(KROKI_NA_OBROT, 19, 5, 18, 17);
 HX711 waga;
 
-float wspolczynnikKalibracji = -228.0; 
+// Dodatni współczynnik (RAW rośnie przy nacisku)
+float wspolczynnikKalibracji = 110.0; 
+float zapasPojemnik = 0.0;
 
-// Timery dla pętli loop
 unsigned long ostatniaWysylkaSerwer = 0;
 const unsigned long INTERWAL_SERWER = 10000; 
 
-unsigned long ostatniLogWagi = 0;
-const unsigned long INTERWAL_LOG_WAGI = 5000; 
+unsigned long ostatnieOdswiezenieOLED = 0;
+const unsigned long INTERWAL_OLED = 1000;
 
-// Prototypy funkcji
 void wydajSygnalDwiekowy();
 void podajKarme(float ileGramow);
 void wylaczCewki();
 void sprawdzSerwer();
+void aktualizujEkran(String linia1, String linia2);
 
 void setup() {
   Serial.begin(115200);
@@ -44,27 +55,29 @@ void setup() {
   digitalWrite(PIN_BUZZER, LOW);
   mojSilnik.setSpeed(12);
 
-  Serial.println("Inicjalizacja wagi HX711...");
+  Wire.begin(21, 22); 
+  if(display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS)) {
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    aktualizujEkran("PODAJNIK IoT", "Start systemu...");
+  }
+
   waga.begin(PIN_DT, PIN_SCK);
   waga.set_scale(wspolczynnikKalibracji);
   
   delay(500);
   if (waga.is_ready()) {
     waga.tare();
-    Serial.println("Waga zresetowana do 0.0g!");
-  } else {
-    Serial.println("OSTRZEŻENIE: Brak gotowości HX711 podczas zerowania!");
   }
 
-  Serial.print("Łączenie z Wi-Fi...");
+  aktualizujEkran("Laczenie Wi-Fi", ssid);
   WiFi.begin(ssid, password);
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
-    Serial.print(".");
   }
-  Serial.println("\nPołączono z Wi-Fi!");
-  Serial.print("IP ESP32: ");
-  Serial.println(WiFi.localIP());
+  
+  aktualizujEkran("Wi-Fi: OK", WiFi.localIP().toString());
+  delay(1500);
 }
 
 void loop() {
@@ -75,20 +88,42 @@ void loop() {
     sprawdzSerwer();
   }
 
-  if (teraz - ostatniLogWagi >= INTERWAL_LOG_WAGI) {
-    ostatniLogWagi = teraz;
+  if (teraz - ostatnieOdswiezenieOLED >= INTERWAL_OLED) {
+    ostatnieOdswiezenieOLED = teraz;
 
     if (waga.is_ready()) {
-      float zmierzonaWaga = waga.get_units(1);
+      long surowyOdczyt = waga.get_value(5);
+      float zmierzonaWaga = waga.get_units(5);
       if (zmierzonaWaga < 0) zmierzonaWaga = 0.0;
 
-      Serial.print("[WAGA DIAGNOSTYKA] Wynik: ");
-      Serial.print(zmierzonaWaga, 2);
+      // Tylko log wagi w konsoli
+      Serial.print("RAW: ");
+      Serial.print(surowyOdczyt);
+      Serial.print(" | Waga: ");
+      Serial.print(zmierzonaWaga, 1);
       Serial.println(" g");
+
+      String gora = (WiFi.status() == WL_CONNECTED ? "WiFi | " : "Brak WiFi | ");
+      gora += "Zbiornik:" + String(zapasPojemnik, 0) + "g";
+      String dol = String(zmierzonaWaga, 1) + " g";
+      
+      aktualizujEkran(gora, dol);
     } else {
-      Serial.println("[WAGA DIAGNOSTYKA] Brak gotowości HX711");
+      aktualizujEkran("BLAD WAGI", "Sprawdz HX711");
     }
   }
+}
+
+void aktualizujEkran(String linia1, String linia2) {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setCursor(0, 0);
+  display.println(linia1);
+  display.drawLine(0, 10, 128, 10, SSD1306_WHITE);
+  display.setTextSize(2);
+  display.setCursor(0, 15);
+  display.println(linia2);
+  display.display();
 }
 
 void sprawdzSerwer() {
@@ -97,7 +132,7 @@ void sprawdzSerwer() {
     client.setInsecure();
 
     HTTPClient http;
-    http.setTimeout(2000);
+    http.setTimeout(3000);
     http.begin(client, SERVER_URL);
     
     int httpCode = http.GET();
@@ -105,58 +140,40 @@ void sprawdzSerwer() {
     if (httpCode > 0) {
       String response = http.getString();
       
-      StaticJsonDocument<384> doc;
+      StaticJsonDocument<512> doc;
       DeserializationError error = deserializeJson(doc, response);
 
       if (!error) {
         float komenda = doc["komenda"];
+        zapasPojemnik = doc["pojemnik_gramy"] | 0.0;
 
-        // 1. KOMENDA -3: TAROWANIE WAGI (ZEROWANIE)
         if (komenda == -3) {
-          Serial.println("Otrzymano żądanie tarowania wagi...");
-
+          aktualizujEkran("KOMENDA ZDALNA", "Tarowanie...");
           if (waga.is_ready()) {
-            waga.tare(); // Zerujemy masę
-            Serial.println("Waga została pomyślnie wytarowana do 0.0g!");
+            waga.tare();
           }
-
-          // Wysyłamy informację do serwera z nową wagą 0.0g
           http.end();
           http.begin(client, SERVER_URL);
           http.addHeader("Content-Type", "application/json");
-          
-          String payload = "{\"zapisz_wage_miski\": 0.0}";
-          int code = http.POST(payload);
-          Serial.print("Kod odpowiedzi po tarowaniu: "); Serial.println(code);
+          http.POST("{\"zapisz_wage_miski\": 0.0}");
         }
-        // 2. KOMENDA -2: JEDNORAZOWY POMIAR WAGI W MISCE
         else if (komenda == -2) {
-          Serial.println("Otrzymano żądanie odczytu wagi w misce...");
-
+          aktualizujEkran("KOMENDA ZDALNA", "Pomiar...");
           float zmierzonaWaga = 0.0;
           if (waga.is_ready()) {
             waga.read();
             delay(50);
-            
             zmierzonaWaga = waga.get_units(3); 
             if (zmierzonaWaga < 0) zmierzonaWaga = 0.0;
-            
-            Serial.print("Sukces! Odczytana waga z miski: ");
-            Serial.print(zmierzonaWaga);
-            Serial.println(" g");
           }
-
           http.end();
           http.begin(client, SERVER_URL);
           http.addHeader("Content-Type", "application/json");
-          
           String payload = "{\"zapisz_wage_miski\":" + String(zmierzonaWaga, 1) + "}";
-          int code = http.POST(payload);
-          Serial.print("Kod odpowiedzi po pomiarze: "); Serial.println(code);
+          http.POST(payload);
         }
-        // 3. KOMENDA -1: SAM DŹWIĘK
         else if (komenda == -1) {
-          Serial.println("Otrzymano komendę: Wyzwól sygnał dźwiękowy");
+          aktualizujEkran("PRZYWOLANIE", "Buzzer ON");
           wydajSygnalDwiekowy();
           
           HTTPClient httpConfirm;
@@ -165,12 +182,7 @@ void sprawdzSerwer() {
           httpConfirm.POST("{\"wykonano\": true}");
           httpConfirm.end();
         }
-        // 4. KOMENDA >0: WYDANIE KARMY
         else if (komenda > 0) {
-          Serial.print("Otrzymano komendę dozowania: ");
-          Serial.print(komenda);
-          Serial.println(" g");
-
           podajKarme(komenda);
           wydajSygnalDwiekowy();
 
@@ -181,9 +193,6 @@ void sprawdzSerwer() {
           httpConfirm.end();
         }
       }
-    } else {
-      Serial.print("Błąd połączenia HTTP: ");
-      Serial.println(httpCode);
     }
     http.end();
   }
@@ -205,22 +214,25 @@ void podajKarme(float ileGramow) {
   float docelowaWaga = wagaPoczatkowa + ileGramow;
   float aktualnaWaga = wagaPoczatkowa;
 
-  Serial.println("Rozpoczynam podawanie karmy...");
-
   unsigned long startFeeding = millis();
 
   while (aktualnaWaga < docelowaWaga) {
-    mojSilnik.step(100);
+    mojSilnik.step(-100);
     aktualnaWaga = waga.get_units(1);
     if (aktualnaWaga < 0) aktualnaWaga = 0;
 
+    float nasypano = aktualnaWaga - wagaPoczatkowa;
+    if (nasypano < 0) nasypano = 0;
+
+    aktualizujEkran("SYPANIE CEL: " + String(ileGramow, 0) + "g", String(nasypano, 1) + " g");
+
     if (millis() - startFeeding > 30000) {
-      Serial.println("OSTRZEŻENIE: Przekroczono limit czasu sypania!");
+      aktualizujEkran("BLAD DOZOWANIA", "Timeout 30s!");
+      delay(2000);
       break;
     }
   }
 
-  Serial.println("Podawanie karmy zakończone!");
   wylaczCewki();
 }
 
